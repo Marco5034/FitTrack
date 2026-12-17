@@ -43,6 +43,18 @@ sealed interface GeminiCoachReply {
         val dias: List<CrearDiaDraft>,
         val textoOpcional: String?
     ) : GeminiCoachReply
+    data class AddExercisesToRoutineCall(
+        val rutinaId: String,
+        val nombreRutina: String,
+        val diaNombre: String,
+        val ejercicios: List<CrearEjercicioDraft>,
+        val textoOpcional: String?
+    ) : GeminiCoachReply
+    data class RotateRoutineCall(
+        val diaOrigen: String,
+        val diaDestino: String,
+        val textoOpcional: String?
+    ) : GeminiCoachReply
 }
 
 @Singleton
@@ -154,7 +166,7 @@ class GeminiCoachService @Inject constructor() {
                 "generationConfig",
                 JSONObject().apply {
                     put("temperature", 0.6)
-                    put("maxOutputTokens", 650)
+                    put("maxOutputTokens", 2048)
                 }
             )
         }
@@ -218,12 +230,62 @@ class GeminiCoachService @Inject constructor() {
 
         val crearRutinaDecl = JSONObject().apply {
             put("name", "crear_rutina")
-            put("description", "Crea y guarda una nueva rutina de entrenamiento en FitTrack usando ejercicios del catálogo.")
+            put("description", "Crea y guarda una nueva rutina de entrenamiento en FitTrack usando ejercicios del catálogo o personalizados.")
             put("parameters", paramsSchema)
         }
 
+        val agregarEjerciciosParams = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put("rutina_id", JSONObject().put("type", "STRING").put("description", "ID de la rutina existente si lo conoces"))
+                    put("nombre_rutina", JSONObject().put("type", "STRING").put("description", "Nombre de la rutina existente a la que se agregarán ejercicios"))
+                    put("dia_nombre", JSONObject().put("type", "STRING").put("description", "Nombre del día dentro de la rutina (ej. Lunes, Día 1, etc.)"))
+                    put(
+                        "ejercicios",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put("items", ejercicioSchema)
+                        }
+                    )
+                }
+            )
+            put("required", JSONArray().put("nombre_rutina").put("ejercicios"))
+        }
+
+        val agregarEjerciciosDecl = JSONObject().apply {
+            put("name", "agregar_ejercicios_rutina")
+            put("description", "Agrega uno o más ejercicios dentro de una rutina existente en FitTrack.")
+            put("parameters", agregarEjerciciosParams)
+        }
+
+        val rotarRutinaParams = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put("dia_origen", JSONObject().put("type", "STRING").put("description", "Día de la semana origen en mayúsculas sin tildes: LUNES, MARTES, MIERCOLES, JUEVES, VIERNES, SABADO o DOMINGO"))
+                    put("dia_destino", JSONObject().put("type", "STRING").put("description", "Día de la semana destino en mayúsculas sin tildes: LUNES, MARTES, MIERCOLES, JUEVES, VIERNES, SABADO o DOMINGO"))
+                }
+            )
+            put("required", JSONArray().put("dia_origen").put("dia_destino"))
+        }
+
+        val rotarRutinaDecl = JSONObject().apply {
+            put("name", "rotar_rutina")
+            put("description", "Intercambia o rota las rutinas asignadas entre dos días de la semana en el calendario ante un imprevisto o molestia muscular.")
+            put("parameters", rotarRutinaParams)
+        }
+
         return JSONArray().put(
-            JSONObject().put("functionDeclarations", JSONArray().put(crearRutinaDecl))
+            JSONObject().put(
+                "functionDeclarations",
+                JSONArray()
+                    .put(crearRutinaDecl)
+                    .put(agregarEjerciciosDecl)
+                    .put(rotarRutinaDecl)
+            )
         )
     }
 
@@ -234,13 +296,20 @@ class GeminiCoachService @Inject constructor() {
         if (candidates.length() == 0) {
             throw IllegalStateException("La IA devolvió una respuesta vacía.")
         }
-        val parts = candidates.getJSONObject(0)
+        val firstCandidate = candidates.getJSONObject(0)
+        val parts = firstCandidate
             .optJSONObject("content")
             ?.optJSONArray("parts")
-            ?: throw IllegalStateException("Formato de respuesta inesperado.")
+        if (parts == null) {
+            val finishReason = firstCandidate.optString("finishReason", "")
+            val detalle = if (finishReason.isNotBlank()) " ($finishReason)" else ""
+            throw IllegalStateException("No se pudo interpretar la respuesta de la IA$detalle. Intenta reformular tu mensaje.")
+        }
 
         val textParts = mutableListOf<String>()
         var routineCall: GeminiCoachReply.CreateRoutineCall? = null
+        var addExercisesCall: GeminiCoachReply.AddExercisesToRoutineCall? = null
+        var rotateCall: GeminiCoachReply.RotateRoutineCall? = null
 
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
@@ -249,15 +318,21 @@ class GeminiCoachService @Inject constructor() {
                 textParts.add(partText.trim())
             }
             val fc = part.optJSONObject("functionCall")
-            if (fc != null && fc.optString("name") == "crear_rutina") {
+            if (fc != null) {
+                val fnName = fc.optString("name")
                 val args = fc.optJSONObject("args") ?: JSONObject()
-                routineCall = parseCreateRoutineArgs(args, textParts.joinToString("\n").ifBlank { null })
+                val textSoFar = textParts.joinToString("\n").ifBlank { null }
+                when (fnName) {
+                    "crear_rutina" -> routineCall = parseCreateRoutineArgs(args, textSoFar)
+                    "agregar_ejercicios_rutina" -> addExercisesCall = parseAddExercisesArgs(args, textSoFar)
+                    "rotar_rutina" -> rotateCall = parseRotateRoutineArgs(args, textSoFar)
+                }
             }
         }
 
-        if (routineCall != null) {
-            return routineCall
-        }
+        if (routineCall != null) return routineCall
+        if (addExercisesCall != null) return addExercisesCall
+        if (rotateCall != null) return rotateCall
 
         val texto = textParts.joinToString("\n").trim()
         if (texto.isBlank()) {
@@ -311,5 +386,70 @@ class GeminiCoachService @Inject constructor() {
             dias = dias,
             textoOpcional = textoOpcional
         )
+    }
+
+    private fun parseAddExercisesArgs(
+        args: JSONObject,
+        textoOpcional: String?
+    ): GeminiCoachReply.AddExercisesToRoutineCall {
+        val rutinaId = args.optString("rutina_id", "").trim()
+        val nombreRutina = args.optString("nombre_rutina", "").trim()
+        val diaNombre = args.optString("dia_nombre", "").trim()
+        val ejsArr = args.optJSONArray("ejercicios") ?: JSONArray()
+        val ejercicios = parseEjerciciosArray(ejsArr)
+        return GeminiCoachReply.AddExercisesToRoutineCall(
+            rutinaId = rutinaId,
+            nombreRutina = nombreRutina,
+            diaNombre = diaNombre,
+            ejercicios = ejercicios,
+            textoOpcional = textoOpcional
+        )
+    }
+
+    private fun parseRotateRoutineArgs(
+        args: JSONObject,
+        textoOpcional: String?
+    ): GeminiCoachReply.RotateRoutineCall {
+        return GeminiCoachReply.RotateRoutineCall(
+            diaOrigen = normalizarDiaSemana(args.optString("dia_origen", "")),
+            diaDestino = normalizarDiaSemana(args.optString("dia_destino", "")),
+            textoOpcional = textoOpcional
+        )
+    }
+
+    private fun normalizarDiaSemana(raw: String): String {
+        return raw.trim()
+            .uppercase()
+            .replace("Á", "A")
+            .replace("É", "E")
+            .replace("Í", "I")
+            .replace("Ó", "O")
+            .replace("Ú", "U")
+    }
+
+    private fun parseEjerciciosArray(ejsArr: JSONArray): List<CrearEjercicioDraft> {
+        val ejercicios = mutableListOf<CrearEjercicioDraft>()
+        for (j in 0 until ejsArr.length()) {
+            val ejObj = ejsArr.getJSONObject(j)
+            val ejId = ejObj.optString("ejercicio_id", "").trim()
+            val nombreEj = ejObj.optString("nombre_ejercicio", "").trim()
+            if (ejId.isNotBlank() || nombreEj.isNotBlank()) {
+                val repsMin = ejObj.optInt("reps_min", 8).coerceAtLeast(1)
+                val repsMax = ejObj.optInt("reps_max", 12).coerceAtLeast(repsMin)
+                ejercicios.add(
+                    CrearEjercicioDraft(
+                        ejercicioId = ejId,
+                        nombreEjercicio = nombreEj,
+                        grupoMuscular = ejObj.optString("grupo_muscular", "OTRO").trim(),
+                        equipamiento = ejObj.optString("equipamiento", "OTRO").trim(),
+                        series = ejObj.optInt("series", 3).coerceIn(1, 10),
+                        repsMin = repsMin,
+                        repsMax = repsMax,
+                        descansoSegundos = ejObj.optInt("descanso_segundos", 90).coerceIn(15, 300)
+                    )
+                )
+            }
+        }
+        return ejercicios
     }
 }

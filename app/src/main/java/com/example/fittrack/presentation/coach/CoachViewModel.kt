@@ -3,6 +3,10 @@ package com.example.fittrack.presentation.coach
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fittrack.data.local.database.FitTrackDatabase
+import com.example.fittrack.data.local.database.dao.CalendarioDao
+import com.example.fittrack.data.local.database.dao.CoachMensajeDao
+import com.example.fittrack.data.local.database.entity.CoachConversacionEntity
+import com.example.fittrack.data.local.database.entity.CoachMensajeEntity
 import com.example.fittrack.data.local.preferences.CoachPreferences
 import com.example.fittrack.data.local.preferences.ProgresionPreferences
 import com.example.fittrack.data.remote.CoachChatMessage
@@ -24,11 +28,15 @@ import com.example.fittrack.domain.usecase.plan.CoachContextSummary
 import com.example.fittrack.domain.usecase.routine.CrearRutinaUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,6 +44,9 @@ import java.util.UUID
 import javax.inject.Inject
 
 data class CoachUiState(
+    val conversaciones: List<CoachConversacionEntity> = emptyList(),
+    val conversacionActivaId: String? = null,
+    val tituloConversacionActiva: String = "Entrenador Virtual IA",
     val mensajes: List<CoachChatMessage> = emptyList(),
     val tieneApiKey: Boolean = false,
     val apiKeyActual: String = "",
@@ -47,11 +58,13 @@ data class CoachUiState(
 
 @HiltViewModel
 class CoachViewModel @Inject constructor(
-    rutinaRepository: RutinaRepository,
+    private val rutinaRepository: RutinaRepository,
     planificacionRepository: PlanificacionRepository,
     sesionRepository: SesionEntrenamientoRepository,
     pesoRepository: RegistroPesoCorporalRepository,
     private val ejercicioRepository: EjercicioRepository,
+    private val calendarioDao: CalendarioDao,
+    private val coachMensajeDao: CoachMensajeDao,
     private val fitTrackDatabase: FitTrackDatabase,
     private val progresionPreferences: ProgresionPreferences,
     private val coachPreferences: CoachPreferences,
@@ -66,11 +79,33 @@ class CoachViewModel @Inject constructor(
         texto = "¡Hola! Soy tu Entrenador Virtual en FitTrack. Puedo revisar tu progreso, resolver dudas y también crear y guardar rutinas directamente en tu app."
     )
 
-    private val _mensajes = MutableStateFlow(listOf(mensajeBienvenida))
+    private val _conversacionActivaId = MutableStateFlow<String?>(null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val mensajesFlow = _conversacionActivaId.flatMapLatest { convId ->
+        if (convId == null) {
+            flowOf(emptyList())
+        } else {
+            coachMensajeDao.getMensajesPorConversacion(convId).map { entities ->
+                val historial = entities.map { entity ->
+                    CoachChatMessage(
+                        id = entity.id,
+                        esUsuario = entity.esUsuario,
+                        texto = entity.texto
+                    )
+                }
+                listOf(mensajeBienvenida) + historial
+            }
+        }
+    }
+
     private val _estaRespondiendo = MutableStateFlow(false)
     private val _mensajeError = MutableStateFlow<String?>(null)
     private var ultimoContexto: CoachContextSummary? = null
     private var catalogoEjerciciosActual: List<Ejercicio> = emptyList()
+    private var rutinasActuales: List<Rutina> = emptyList()
+    private var mensajesActuales: List<CoachChatMessage> = emptyList()
+    private var conversacionesActuales: List<CoachConversacionEntity> = emptyList()
 
     private val datosUsuarioFlow = combine(
         rutinaRepository.getRutinas(),
@@ -79,6 +114,7 @@ class CoachViewModel @Inject constructor(
         pesoRepository.getHistorialPeso(),
         ejercicioRepository.getEjercicios()
     ) { rutinas, planActivo, sesiones, pesos, ejercicios ->
+        rutinasActuales = rutinas
         catalogoEjerciciosActual = ejercicios
         DatosCoachBase(rutinas, planActivo, sesiones, pesos, ejercicios)
     }
@@ -98,14 +134,29 @@ class CoachViewModel @Inject constructor(
         ).also { ultimoContexto = it }
     }.flowOn(Dispatchers.Default)
 
+    private val chatDataFlow = combine(
+        coachMensajeDao.getConversaciones(),
+        _conversacionActivaId,
+        mensajesFlow
+    ) { conversaciones, activeId, mensajes ->
+        conversacionesActuales = conversaciones
+        mensajesActuales = mensajes
+        Triple(conversaciones, activeId, mensajes)
+    }
+
     val uiState: StateFlow<CoachUiState> = combine(
         contextoFlow,
         coachPreferences.apiKey,
-        _mensajes,
+        chatDataFlow,
         _estaRespondiendo,
         _mensajeError
-    ) { contexto, apiKey, mensajes, respondiendo, error ->
+    ) { contexto, apiKey, chatData, respondiendo, error ->
+        val (conversaciones, activeId, mensajes) = chatData
+        val tituloActivo = conversaciones.firstOrNull { it.id == activeId }?.titulo ?: "Nueva conversación"
         CoachUiState(
+            conversaciones = conversaciones,
+            conversacionActivaId = activeId,
+            tituloConversacionActiva = tituloActivo,
             mensajes = mensajes,
             tieneApiKey = apiKey.isNotBlank(),
             apiKeyActual = apiKey,
@@ -125,6 +176,42 @@ class CoachViewModel @Inject constructor(
         _mensajeError.value = null
     }
 
+    fun crearNuevaConversacion() {
+        val nuevaId = UUID.randomUUID().toString()
+        val ahora = System.currentTimeMillis()
+        viewModelScope.launch {
+            coachMensajeDao.insertConversacion(
+                CoachConversacionEntity(
+                    id = nuevaId,
+                    titulo = "Nueva conversación",
+                    ultimoMensaje = "Inicia tu consulta con el entrenador",
+                    fechaActualizacionEpochMs = ahora
+                )
+            )
+            _conversacionActivaId.value = nuevaId
+            _mensajeError.value = null
+        }
+    }
+
+    fun abrirConversacion(conversacionId: String) {
+        _conversacionActivaId.value = conversacionId
+        _mensajeError.value = null
+    }
+
+    fun volverAListaConversaciones() {
+        _conversacionActivaId.value = null
+        _mensajeError.value = null
+    }
+
+    fun eliminarConversacion(conversacionId: String) {
+        viewModelScope.launch {
+            coachMensajeDao.deleteConversacionCompleta(conversacionId)
+            if (_conversacionActivaId.value == conversacionId) {
+                _conversacionActivaId.value = null
+            }
+        }
+    }
+
     fun enviarMensaje(texto: String) {
         val limpio = texto.trim()
         if (limpio.isBlank() || _estaRespondiendo.value) return
@@ -135,17 +222,39 @@ class CoachViewModel @Inject constructor(
             return
         }
 
-        val historialPrevio = _mensajes.value
-        val msgUsuario = CoachChatMessage(
-            id = UUID.randomUUID().toString(),
-            esUsuario = true,
-            texto = limpio
-        )
-        _mensajes.value = historialPrevio + msgUsuario
+        val convId = _conversacionActivaId.value ?: UUID.randomUUID().toString().also {
+            _conversacionActivaId.value = it
+        }
+        val historialPrevio = mensajesActuales
         _estaRespondiendo.value = true
         _mensajeError.value = null
 
         viewModelScope.launch {
+            val ahora = System.currentTimeMillis()
+            val convActual = conversacionesActuales.firstOrNull { it.id == convId }
+            val tituloNuevo = if (convActual == null || convActual.titulo == "Nueva conversación") {
+                if (limpio.length > 42) "${limpio.take(42)}..." else limpio
+            } else {
+                convActual.titulo
+            }
+            coachMensajeDao.insertConversacion(
+                CoachConversacionEntity(
+                    id = convId,
+                    titulo = tituloNuevo,
+                    ultimoMensaje = limpio,
+                    fechaActualizacionEpochMs = ahora
+                )
+            )
+            coachMensajeDao.insertMensaje(
+                CoachMensajeEntity(
+                    id = UUID.randomUUID().toString(),
+                    conversacionId = convId,
+                    esUsuario = true,
+                    texto = limpio,
+                    fechaEpochMs = ahora
+                )
+            )
+
             val systemContext = ultimoContexto?.promptContext
                 ?: "Eres el Entrenador Virtual de FitTrack. Responde en español."
 
@@ -157,27 +266,159 @@ class CoachViewModel @Inject constructor(
             )
 
             resultado.onSuccess { reply ->
-                when (reply) {
-                    is GeminiCoachReply.TextReply -> {
-                        _mensajes.value = _mensajes.value + CoachChatMessage(
-                            id = UUID.randomUUID().toString(),
-                            esUsuario = false,
-                            texto = reply.texto
-                        )
-                    }
-                    is GeminiCoachReply.CreateRoutineCall -> {
-                        val confirmacion = guardarRutinaDesdeIA(reply)
-                        _mensajes.value = _mensajes.value + CoachChatMessage(
-                            id = UUID.randomUUID().toString(),
-                            esUsuario = false,
-                            texto = confirmacion
-                        )
-                    }
+                val textoRespuesta = when (reply) {
+                    is GeminiCoachReply.TextReply -> reply.texto
+                    is GeminiCoachReply.CreateRoutineCall -> guardarRutinaDesdeIA(reply)
+                    is GeminiCoachReply.AddExercisesToRoutineCall -> agregarEjerciciosARutinaDesdeIA(reply)
+                    is GeminiCoachReply.RotateRoutineCall -> rotarRutinaDesdeIA(reply)
                 }
+                val finMs = System.currentTimeMillis()
+                coachMensajeDao.insertMensaje(
+                    CoachMensajeEntity(
+                        id = UUID.randomUUID().toString(),
+                        conversacionId = convId,
+                        esUsuario = false,
+                        texto = textoRespuesta,
+                        fechaEpochMs = finMs
+                    )
+                )
+                coachMensajeDao.insertConversacion(
+                    CoachConversacionEntity(
+                        id = convId,
+                        titulo = tituloNuevo,
+                        ultimoMensaje = textoRespuesta,
+                        fechaActualizacionEpochMs = finMs
+                    )
+                )
             }.onFailure { err ->
                 _mensajeError.value = err.message ?: "No se pudo conectar con Gemini."
             }
             _estaRespondiendo.value = false
+        }
+    }
+
+    private suspend fun rotarRutinaDesdeIA(call: GeminiCoachReply.RotateRoutineCall): String {
+        val diasValidos = setOf("LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO")
+        if (call.diaOrigen !in diasValidos || call.diaDestino !in diasValidos) {
+            return "No pude rotar la rutina porque los días indicados (${call.diaOrigen} / ${call.diaDestino}) no son válidos."
+        }
+        if (call.diaOrigen == call.diaDestino) {
+            return "Los días origen y destino son iguales (${call.diaOrigen})."
+        }
+        calendarioDao.intercambiarDias(call.diaOrigen, call.diaDestino)
+        val prefijo = call.textoOpcional?.let { "$it\n\n" }.orEmpty()
+        return "${prefijo}🔄 Listo: roté el entrenamiento de **${call.diaOrigen}** con **${call.diaDestino}** en tu Calendario."
+    }
+
+    fun nuevaConversacion() {
+        crearNuevaConversacion()
+    }
+
+    private suspend fun resolverOCrearEjercicio(
+        ejDraft: com.example.fittrack.data.remote.CrearEjercicioDraft,
+        mapPorId: MutableMap<String, Ejercicio>,
+        mapPorNombre: MutableMap<String, Ejercicio>,
+        nuevosEjerciciosCreados: MutableList<String>
+    ): Ejercicio? {
+        val nombreBuscado = ejDraft.nombreEjercicio.ifBlank { ejDraft.ejercicioId }.trim()
+        if (nombreBuscado.isBlank()) return null
+
+        val existente = mapPorId[ejDraft.ejercicioId]
+            ?: mapPorNombre[nombreBuscado.lowercase()]
+            ?: mapPorNombre.values.firstOrNull {
+                it.nombre.contains(nombreBuscado, ignoreCase = true)
+            }
+
+        return existente ?: run {
+            val grupo = runCatching {
+                GrupoMuscular.valueOf(ejDraft.grupoMuscular.uppercase())
+            }.getOrDefault(GrupoMuscular.OTRO)
+            val equipo = runCatching {
+                Equipamiento.valueOf(ejDraft.equipamiento.uppercase())
+            }.getOrDefault(Equipamiento.OTRO)
+
+            val nuevo = Ejercicio(
+                id = "ej_custom_${UUID.randomUUID().toString().take(8)}",
+                nombre = nombreBuscado,
+                grupoMuscularPrincipal = grupo,
+                equipamiento = equipo,
+                descripcion = "Ejercicio personalizado agregado por el Entrenador IA.",
+                esPersonalizado = true
+            )
+            ejercicioRepository.insertEjercicio(nuevo)
+            mapPorId[nuevo.id] = nuevo
+            mapPorNombre[nuevo.nombre.lowercase()] = nuevo
+            nuevosEjerciciosCreados.add(nuevo.nombre)
+            nuevo
+        }
+    }
+
+    private suspend fun agregarEjerciciosARutinaDesdeIA(
+        call: GeminiCoachReply.AddExercisesToRoutineCall
+    ): String {
+        return try {
+            val rutinaObjetivo = rutinasActuales.firstOrNull {
+                call.rutinaId.isNotBlank() && it.id == call.rutinaId
+            } ?: rutinasActuales.firstOrNull {
+                call.nombreRutina.isNotBlank() && it.nombre.contains(call.nombreRutina, ignoreCase = true)
+            } ?: rutinasActuales.firstOrNull()
+
+            if (rutinaObjetivo == null) {
+                return "No encontré ninguna rutina existente para agregar esos ejercicios. Si quieres, pídeme que cree una rutina nueva."
+            }
+
+            val diaObjetivo = rutinaObjetivo.dias.firstOrNull {
+                call.diaNombre.isNotBlank() && it.nombre.contains(call.diaNombre, ignoreCase = true)
+            } ?: rutinaObjetivo.dias.firstOrNull()
+
+            if (diaObjetivo == null) {
+                return "La rutina \"${rutinaObjetivo.nombre}\" no tiene días configurados."
+            }
+
+            val mapPorId = catalogoEjerciciosActual.associateBy { it.id }.toMutableMap()
+            val mapPorNombre = catalogoEjerciciosActual.associateBy { it.nombre.lowercase() }.toMutableMap()
+            val nuevosEjerciciosCreados = mutableListOf<String>()
+
+            val ordenInicial = diaObjetivo.ejercicios.size
+            val ejerciciosAgregados = call.ejercicios.mapIndexedNotNull { idx, ejDraft ->
+                val ejercicio = resolverOCrearEjercicio(ejDraft, mapPorId, mapPorNombre, nuevosEjerciciosCreados)
+                    ?: return@mapIndexedNotNull null
+
+                EjercicioRutina(
+                    id = "${diaObjetivo.id}_e_${UUID.randomUUID().toString().take(6)}",
+                    ejercicio = ejercicio,
+                    orden = ordenInicial + idx + 1,
+                    seriesObjetivo = ejDraft.series,
+                    repsMinimasObjetivo = ejDraft.repsMin,
+                    repsMaximasObjetivo = ejDraft.repsMax,
+                    descansoObjetivoSegundos = ejDraft.descansoSegundos
+                )
+            }
+
+            if (ejerciciosAgregados.isEmpty()) {
+                return "No se especificaron ejercicios válidos para agregar."
+            }
+
+            val diasActualizados = rutinaObjetivo.dias.map { dia ->
+                if (dia.id == diaObjetivo.id) {
+                    dia.copy(ejercicios = dia.ejercicios + ejerciciosAgregados)
+                } else {
+                    dia
+                }
+            }
+
+            rutinaRepository.updateRutina(rutinaObjetivo.copy(dias = diasActualizados))
+
+            val nombresAgregados = ejerciciosAgregados.joinToString(", ") { it.ejercicio.nombre }
+            val extraNuevos = if (nuevosEjerciciosCreados.isNotEmpty()) {
+                "\n➕ Nuevos en catálogo: ${nuevosEjerciciosCreados.joinToString(", ")}"
+            } else {
+                ""
+            }
+            val prefijo = call.textoOpcional?.let { "$it\n\n" }.orEmpty()
+            "${prefijo}✅ Se agregaron ($nombresAgregados) al día \"${diaObjetivo.nombre}\" de la rutina \"${rutinaObjetivo.nombre}\".$extraNuevos"
+        } catch (e: Exception) {
+            "No pude agregar los ejercicios a la rutina: ${e.message ?: "error desconocido"}"
         }
     }
 
@@ -191,37 +432,8 @@ class CoachViewModel @Inject constructor(
             val dias = call.dias.mapIndexed { diaIdx, diaDraft ->
                 val diaId = "${rutinaId}_d${diaIdx + 1}"
                 val ejerciciosDia = diaDraft.ejercicios.mapIndexedNotNull { ejIdx, ejDraft ->
-                    val nombreBuscado = ejDraft.nombreEjercicio.ifBlank { ejDraft.ejercicioId }.trim()
-                    if (nombreBuscado.isBlank()) return@mapIndexedNotNull null
-
-                    val existente = mapPorId[ejDraft.ejercicioId]
-                        ?: mapPorNombre[nombreBuscado.lowercase()]
-                        ?: mapPorNombre.values.firstOrNull {
-                            it.nombre.contains(nombreBuscado, ignoreCase = true)
-                        }
-
-                    val ejercicio = existente ?: run {
-                        val grupo = runCatching {
-                            GrupoMuscular.valueOf(ejDraft.grupoMuscular.uppercase())
-                        }.getOrDefault(GrupoMuscular.OTRO)
-                        val equipo = runCatching {
-                            Equipamiento.valueOf(ejDraft.equipamiento.uppercase())
-                        }.getOrDefault(Equipamiento.OTRO)
-
-                        val nuevo = Ejercicio(
-                            id = "ej_custom_${UUID.randomUUID().toString().take(8)}",
-                            nombre = nombreBuscado,
-                            grupoMuscularPrincipal = grupo,
-                            equipamiento = equipo,
-                            descripcion = "Ejercicio personalizado agregado por el Entrenador IA.",
-                            esPersonalizado = true
-                        )
-                        ejercicioRepository.insertEjercicio(nuevo)
-                        mapPorId[nuevo.id] = nuevo
-                        mapPorNombre[nuevo.nombre.lowercase()] = nuevo
-                        nuevosEjerciciosCreados.add(nuevo.nombre)
-                        nuevo
-                    }
+                    val ejercicio = resolverOCrearEjercicio(ejDraft, mapPorId, mapPorNombre, nuevosEjerciciosCreados)
+                        ?: return@mapIndexedNotNull null
 
                     EjercicioRutina(
                         id = "${diaId}_e${ejIdx + 1}",
@@ -277,12 +489,12 @@ class CoachViewModel @Inject constructor(
             }
             progresionPreferences.limpiarTodo()
             _mensajeError.value = null
-            _mensajes.value = listOf(
-                mensajeBienvenida,
-                CoachChatMessage(
+            coachMensajeDao.insertMensaje(
+                CoachMensajeEntity(
                     id = UUID.randomUUID().toString(),
                     esUsuario = false,
-                    texto = "🧹 Listo, la app quedó en 0 (sin rutinas, sesiones ni historial). Pídeme que cree tu nueva rutina cuando quieras."
+                    texto = "🧹 Listo, la app quedó en 0 (sin rutinas, sesiones ni historial). Pídeme que cree tu nueva rutina cuando quieras.",
+                    fechaEpochMs = System.currentTimeMillis()
                 )
             )
         }

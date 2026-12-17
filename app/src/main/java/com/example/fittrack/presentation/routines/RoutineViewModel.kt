@@ -2,9 +2,12 @@ package com.example.fittrack.presentation.routines
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.fittrack.data.local.database.dao.CalendarioDao
 import com.example.fittrack.domain.model.DiaRutina
 import com.example.fittrack.domain.model.Ejercicio
 import com.example.fittrack.domain.model.EjercicioRutina
+import com.example.fittrack.domain.model.Equipamiento
+import com.example.fittrack.domain.model.GrupoMuscular
 import com.example.fittrack.domain.model.Rutina
 import com.example.fittrack.domain.repository.EjercicioRepository
 import com.example.fittrack.domain.repository.RutinaRepository
@@ -33,6 +36,7 @@ data class RoutineUiState(
 class RoutineViewModel @Inject constructor(
     private val rutinaRepository: RutinaRepository,
     private val ejercicioRepository: EjercicioRepository,
+    private val calendarioDao: CalendarioDao,
     private val crearRutinaUseCase: CrearRutinaUseCase,
     private val iniciarSesionEntrenamientoUseCase: IniciarSesionEntrenamientoUseCase
 ) : ViewModel() {
@@ -118,9 +122,126 @@ class RoutineViewModel @Inject constructor(
         }
     }
 
+    fun editarDetallesRutina(
+        rutina: Rutina,
+        nuevoNombre: String,
+        nuevaDescripcion: String,
+        nuevosNombresDias: Map<String, String>
+    ) {
+        viewModelScope.launch {
+            try {
+                val nombreLimpio = nuevoNombre.trim()
+                if (nombreLimpio.isBlank()) {
+                    _mensajeError.value = "El nombre de la rutina no puede estar vacío"
+                    return@launch
+                }
+                val descripcionLimpia = nuevaDescripcion.trim()
+                val diasActualizados = rutina.dias.map { dia ->
+                    val nombreDia = nuevosNombresDias[dia.id]?.trim().orEmpty().ifBlank { dia.nombre }
+                    dia.copy(nombre = nombreDia)
+                }
+
+                val rutinaActualizada = rutina.copy(
+                    nombre = nombreLimpio,
+                    descripcion = descripcionLimpia,
+                    dias = diasActualizados
+                )
+                rutinaRepository.updateRutina(rutinaActualizada)
+
+                calendarioDao.actualizarNombreRutina(rutina.id, nombreLimpio)
+                diasActualizados.forEach { dia ->
+                    calendarioDao.actualizarNombreDia(dia.id, dia.nombre)
+                }
+            } catch (e: Exception) {
+                _mensajeError.value = e.message ?: "Error al actualizar la rutina"
+            }
+        }
+    }
+
+    fun eliminarEjercicioDeDia(
+        rutina: Rutina,
+        diaId: String,
+        ejercicioRutinaId: String
+    ) {
+        viewModelScope.launch {
+            try {
+                val diasActualizados = rutina.dias.map { dia ->
+                    if (dia.id == diaId) {
+                        val filtrados = dia.ejercicios
+                            .filterNot { it.id == ejercicioRutinaId }
+                            .mapIndexed { idx, ej -> ej.copy(orden = idx + 1) }
+                        dia.copy(ejercicios = filtrados)
+                    } else {
+                        dia
+                    }
+                }
+                rutinaRepository.updateRutina(rutina.copy(dias = diasActualizados))
+            } catch (e: Exception) {
+                _mensajeError.value = e.message ?: "Error al eliminar el ejercicio"
+            }
+        }
+    }
+
+    fun agregarEjercicioADia(
+        rutina: Rutina,
+        diaId: String,
+        ejercicioExistente: Ejercicio?,
+        nombrePersonalizado: String,
+        series: Int,
+        repsMin: Int,
+        repsMax: Int
+    ) {
+        viewModelScope.launch {
+            try {
+                val ejercicio = ejercicioExistente ?: run {
+                    val nombreLimpio = nombrePersonalizado.trim()
+                    if (nombreLimpio.isBlank()) {
+                        _mensajeError.value = "Escribe o selecciona un ejercicio"
+                        return@launch
+                    }
+                    val nuevo = Ejercicio(
+                        id = "ej_custom_${UUID.randomUUID().toString().take(8)}",
+                        nombre = nombreLimpio,
+                        grupoMuscularPrincipal = GrupoMuscular.OTRO,
+                        equipamiento = Equipamiento.OTRO,
+                        descripcion = "Ejercicio personalizado agregado manualmente.",
+                        esPersonalizado = true
+                    )
+                    ejercicioRepository.insertEjercicio(nuevo)
+                    nuevo
+                }
+
+                val repsMinSeguro = repsMin.coerceAtLeast(1)
+                val repsMaxSeguro = repsMax.coerceAtLeast(repsMinSeguro)
+                val seriesSeguras = series.coerceIn(1, 10)
+
+                val diasActualizados = rutina.dias.map { dia ->
+                    if (dia.id == diaId) {
+                        val nuevoItem = EjercicioRutina(
+                            id = "${dia.id}_e_${UUID.randomUUID().toString().take(6)}",
+                            ejercicio = ejercicio,
+                            orden = dia.ejercicios.size + 1,
+                            seriesObjetivo = seriesSeguras,
+                            repsMinimasObjetivo = repsMinSeguro,
+                            repsMaximasObjetivo = repsMaxSeguro,
+                            descansoObjetivoSegundos = 90
+                        )
+                        dia.copy(ejercicios = dia.ejercicios + nuevoItem)
+                    } else {
+                        dia
+                    }
+                }
+                rutinaRepository.updateRutina(rutina.copy(dias = diasActualizados))
+            } catch (e: Exception) {
+                _mensajeError.value = e.message ?: "Error al agregar el ejercicio"
+            }
+        }
+    }
+
     fun eliminarRutina(rutinaId: String) {
         viewModelScope.launch {
             rutinaRepository.deleteRutina(rutinaId)
+            calendarioDao.limpiarDiasPorRutina(rutinaId)
         }
     }
 }

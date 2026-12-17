@@ -5,12 +5,15 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.fittrack.data.local.database.dao.CalendarioDao
+import com.example.fittrack.data.local.database.dao.CoachMensajeDao
 import com.example.fittrack.data.local.database.dao.EjercicioDao
 import com.example.fittrack.data.local.database.dao.PesoCorporalDao
 import com.example.fittrack.data.local.database.dao.PlanificacionDao
 import com.example.fittrack.data.local.database.dao.RutinaDao
 import com.example.fittrack.data.local.database.dao.SesionDao
 import com.example.fittrack.data.local.database.entity.CalendarioDiaEntity
+import com.example.fittrack.data.local.database.entity.CoachConversacionEntity
+import com.example.fittrack.data.local.database.entity.CoachMensajeEntity
 import com.example.fittrack.data.local.database.entity.DiaRutinaEntity
 import com.example.fittrack.data.local.database.entity.EjercicioEntity
 import com.example.fittrack.data.local.database.entity.EjercicioRutinaCrossRef
@@ -35,9 +38,11 @@ import javax.inject.Provider
         RegistroPesoCorporalEntity::class,
         PlanificacionEntity::class,
         SemanaPlanificacionEntity::class,
-        CalendarioDiaEntity::class
+        CalendarioDiaEntity::class,
+        CoachMensajeEntity::class,
+        CoachConversacionEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(FitTrackConverters::class)
@@ -49,6 +54,7 @@ abstract class FitTrackDatabase : RoomDatabase() {
     abstract fun planificacionDao(): PlanificacionDao
     abstract fun pesoCorporalDao(): PesoCorporalDao
     abstract fun calendarioDao(): CalendarioDao
+    abstract fun coachMensajeDao(): CoachMensajeDao
 
     companion object {
         fun getInitialExercises(): List<EjercicioEntity> {

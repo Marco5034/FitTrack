@@ -43,7 +43,9 @@ class BuildCoachContextUseCase(
         sb.appendLine("Reglas del sistema de progresión del usuario:")
         sb.appendLine("- Cada ciclo dura 5 semanas. Primero se progresan las repeticiones manteniendo el mismo peso.")
         sb.appendLine("- Solo al terminar la semana 5 se evalúa si conviene subir +5 lb (si alcanzó la meta de reps, mantuvo buena técnica y completó las sesiones).")
-        sb.appendLine("- Si el usuario te pide crear o agregar una rutina, usa la función crear_rutina. Si el ejercicio existe en el catálogo, usa su ejercicio_id; si el usuario menciona un ejercicio que NO está en el catálogo (como ejercicios en casa), inclúyelo igual pasando nombre_ejercicio, grupo_muscular y equipamiento para registrarlo automáticamente.")
+        sb.appendLine("- Si el usuario te pide crear una rutina nueva, usa crear_rutina. Si te pide agregar o añadir ejercicios dentro de una rutina existente, usa agregar_ejercicios_rutina indicando el nombre_rutina (o rutina_id) y dia_nombre.")
+        sb.appendLine("- Si el usuario reporta una molestia, dolor o imprevisto y quiere rotar o intercambiar su entrenamiento de un día de la semana a otro (ej. LUNES con MIERCOLES), usa rotar_rutina.")
+        sb.appendLine("- Si el ejercicio existe en el catálogo, usa su ejercicio_id; si el usuario menciona un ejercicio que NO está en el catálogo (como ejercicios en casa), inclúyelo igual pasando nombre_ejercicio, grupo_muscular y equipamiento para registrarlo automáticamente.")
         sb.appendLine("- Nunca inventes datos que no estén en este resumen. Si falta información, dilo claramente.")
         sb.appendLine()
 
@@ -133,6 +135,17 @@ class BuildCoachContextUseCase(
                         }
                         sb.appendLine("  * $nombreEj: $resumenSeries")
                     }
+            }
+        }
+
+        sb.appendLine()
+        sb.appendLine("=== RUTINAS EXISTENTES ===")
+        if (rutinas.isEmpty()) {
+            sb.appendLine("Ninguna rutina creada.")
+        } else {
+            rutinas.forEach { r ->
+                val nombresDias = r.dias.joinToString(", ") { it.nombre }
+                sb.appendLine("- ${r.id} | ${r.nombre} | Días: $nombresDias")
             }
         }
 

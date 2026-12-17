@@ -1,14 +1,29 @@
 package com.example.fittrack.presentation.navigation
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -36,7 +51,15 @@ fun FitTrackApp() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isCoachScreen = currentDestination?.route?.contains("Coach") == true
+    val currentRoute = currentDestination?.route
+    val isCoachScreen = currentRoute?.contains("Coach") == true
+    var isTransitionLoading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(currentRoute) {
+        isTransitionLoading = true
+        delay(5000)
+        isTransitionLoading = false
+    }
 
     Scaffold(
         bottomBar = {
@@ -65,11 +88,16 @@ fun FitTrackApp() {
             }
         }
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Screen.Routines,
-            modifier = Modifier.padding(innerPadding)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
         ) {
+            NavHost(
+                navController = navController,
+                startDestination = Screen.Planning,
+                modifier = Modifier.fillMaxSize()
+            ) {
             composable<Screen.Routines> {
                 val viewModel: RoutineViewModel = hiltViewModel()
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -77,6 +105,9 @@ fun FitTrackApp() {
                 RoutineListScreen(
                     state = state,
                     onCrearRutina = viewModel::crearNuevaRutina,
+                    onEditarRutina = viewModel::editarDetallesRutina,
+                    onEliminarEjercicioDeDia = viewModel::eliminarEjercicioDeDia,
+                    onAgregarEjercicioADia = viewModel::agregarEjercicioADia,
                     onIniciarEntrenamiento = { rutinaId, diaId ->
                         viewModel.iniciarEntrenamiento(rutinaId, diaId) {
                             navController.navigate(Screen.ActiveWorkout) {
@@ -145,6 +176,8 @@ fun FitTrackApp() {
                     onActualizarConfigEjercicio = viewModel::actualizarConfigEjercicio,
                     onEvaluarFinDeCiclo = viewModel::evaluarFinDeCiclo,
                     onCompletarCicloEjercicio = viewModel::completarCicloEjercicio,
+                    onCambiarMesCalendario = viewModel::cambiarMesCalendario,
+                    onRotarIntercambiarDias = viewModel::rotarIntercambiarDias,
                     onAbrirCoachIA = {
                         navController.navigate(Screen.Coach) {
                             launchSingleTop = true
@@ -223,10 +256,33 @@ fun FitTrackApp() {
                     state = state,
                     onEnviarMensaje = viewModel::enviarMensaje,
                     onGuardarApiKey = viewModel::guardarApiKey,
-                    onLimpiarDatos = viewModel::limpiarTodosLosDatos,
+                    onNuevaConversacion = viewModel::nuevaConversacion,
+                    onAbrirConversacion = viewModel::abrirConversacion,
+                    onVolverALista = viewModel::volverAListaConversaciones,
+                    onEliminarConversacion = viewModel::eliminarConversacion,
                     onLimpiarError = viewModel::limpiarError,
                     onVolver = { navController.popBackStack() }
                 )
+            }
+        }
+
+            if (isTransitionLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Cargando información...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     }

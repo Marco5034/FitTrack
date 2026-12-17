@@ -23,6 +23,7 @@ import com.example.fittrack.domain.usecase.plan.ObjetivoSemanalEjercicio
 import com.example.fittrack.domain.usecase.workout.IniciarSesionEntrenamientoUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,12 +31,48 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+
+data class DiaCalendarioEnVivo(
+    val diaSemana: String,
+    val fechaTexto: String,
+    val esHoy: Boolean,
+    val entrenadoEstaSemana: Boolean,
+    val asignacion: CalendarioDiaEntity?
+)
+
+enum class EstadoDiaCalendario {
+    ENTRENADO,
+    NO_ENTRENADO,
+    FUTURO_PLANIFICADO,
+    DESCANSO
+}
+
+data class DiaMesUi(
+    val numeroDia: Int,
+    val diaSemana: String,
+    val esHoy: Boolean,
+    val estado: EstadoDiaCalendario,
+    val asignacion: CalendarioDiaEntity?
+)
+
+data class CalendarioMensualUiState(
+    val tituloMes: String = "",
+    val fechaHoyCompleta: String = "",
+    val diaHoy: DiaCalendarioEnVivo? = null,
+    val celdasMes: List<DiaMesUi?> = emptyList(),
+    val offsetMes: Int = 0
+)
 
 data class EjercicioProgresionItem(
     val ejercicioId: String,
     val ejercicioNombre: String,
+    val diaRutinaId: String,
     val diaNombre: String,
     val numeroCiclo: Int,
     val seriesObjetivo: Int,
@@ -45,7 +82,8 @@ data class EjercicioProgresionItem(
     val repsMetaCiclo: Int,
     val incrementoReps: Int,
     val historialCiclos: List<RegistroCicloEjercicio>,
-    val objetivo: ObjetivoSemanalEjercicio
+    val objetivo: ObjetivoSemanalEjercicio,
+    val objetivoSiguienteSemana: ObjetivoSemanalEjercicio?
 )
 
 data class ProgresionDashboardUiState(
@@ -54,6 +92,7 @@ data class ProgresionDashboardUiState(
     val duracionSemanas: Int = CalcularObjetivoSemanalEjercicioUseCase.DURACION_CICLO_SEMANAS,
     val semanaSeleccionada: Int = 1,
     val incrementoGlobalReps: Int = 2,
+    val diasFiltro: List<String> = emptyList(),
     val ejerciciosPlanificados: List<EjercicioProgresionItem> = emptyList(),
     val volumenTotalSemana1Lbs: Double = 0.0,
     val volumenTotalSemanaActualLbs: Double = 0.0,
@@ -62,6 +101,10 @@ data class ProgresionDashboardUiState(
 
 data class PlanningUiState(
     val diasCalendario: Map<String, CalendarioDiaEntity> = emptyMap(),
+    val calendarioEnVivo: List<DiaCalendarioEnVivo> = emptyList(),
+    val calendarioMensual: CalendarioMensualUiState = CalendarioMensualUiState(),
+    val entrenadosEstaSemanaCount: Int = 0,
+    val diasAsignadosCount: Int = 0,
     val rutinasDisponibles: List<Rutina> = emptyList(),
     val progresionDashboard: ProgresionDashboardUiState = ProgresionDashboardUiState(),
     val mensajeError: String? = null,
@@ -82,6 +125,7 @@ class PlanningViewModel @Inject constructor(
     val diasSemanaOrden = listOf("LUNES", "MARTES", "MIERCOLES", "JUEVES", "VIERNES", "SABADO", "DOMINGO")
 
     private val _mensajeError = MutableStateFlow<String?>(null)
+    private val _offsetMes = MutableStateFlow(0)
 
     private val baseDataFlow = combine(
         calendarioDao.getCalendarioSemanal(),
@@ -95,9 +139,17 @@ class PlanningViewModel @Inject constructor(
     val uiState: StateFlow<PlanningUiState> = combine(
         baseDataFlow,
         progresionPreferences.state,
+        _offsetMes,
         _mensajeError
-    ) { base, prefsState, error ->
+    ) { base, prefsState, offsetMes, error ->
         val mapCalendario = base.calendarioList.associateBy { it.diaSemana }
+        val calendarioEnVivo = buildCalendarioEnVivo(mapCalendario, base.sesiones)
+        val calendarioMensual = buildCalendarioMensual(
+            mapCalendario = mapCalendario,
+            sesiones = base.sesiones,
+            calendarioEnVivo = calendarioEnVivo,
+            offsetMes = offsetMes
+        )
         val dashboard = buildProgresionDashboard(
             rutinas = base.rutinas,
             planActivo = base.planActivo,
@@ -107,6 +159,10 @@ class PlanningViewModel @Inject constructor(
         )
         PlanningUiState(
             diasCalendario = mapCalendario,
+            calendarioEnVivo = calendarioEnVivo,
+            calendarioMensual = calendarioMensual,
+            entrenadosEstaSemanaCount = calendarioEnVivo.count { it.entrenadoEstaSemana },
+            diasAsignadosCount = calendarioEnVivo.count { it.asignacion?.rutinaNombre != null },
             rutinasDisponibles = base.rutinas,
             progresionDashboard = dashboard,
             mensajeError = error,
@@ -188,9 +244,25 @@ class PlanningViewModel @Inject constructor(
                     ultimasSeriesRealizadas = ultimasSeries
                 )
 
+                val objetivoSiguienteSemana = if (semanaActual < duracionSemanas) {
+                    calcularObjetivoSemanalEjercicioUseCase(
+                        numeroCiclo = numeroCiclo,
+                        numeroSemana = semanaActual + 1,
+                        repsBaseSemana1 = repsBase,
+                        repsMeta = repsMeta,
+                        incrementoRepsSemanal = incrementoEj,
+                        pesoBaseLbs = pesoBase,
+                        seriesObjetivo = ejRutina.seriesObjetivo,
+                        ultimasSeriesRealizadas = ultimasSeries
+                    )
+                } else {
+                    null
+                }
+
                 EjercicioProgresionItem(
                     ejercicioId = ejId,
                     ejercicioNombre = ejRutina.ejercicio.nombre,
+                    diaRutinaId = dia.id,
                     diaNombre = dia.nombre,
                     numeroCiclo = numeroCiclo,
                     seriesObjetivo = ejRutina.seriesObjetivo,
@@ -200,10 +272,13 @@ class PlanningViewModel @Inject constructor(
                     repsMetaCiclo = repsMeta,
                     incrementoReps = incrementoEj,
                     historialCiclos = config?.historialCiclos.orEmpty(),
-                    objetivo = objetivo
+                    objetivo = objetivo,
+                    objetivoSiguienteSemana = objetivoSiguienteSemana
                 )
             }
         }
+
+        val diasFiltro = items.map { it.diaNombre }.distinct()
 
         return ProgresionDashboardUiState(
             planActivo = planActivo,
@@ -211,11 +286,165 @@ class PlanningViewModel @Inject constructor(
             duracionSemanas = duracionSemanas,
             semanaSeleccionada = semanaActual,
             incrementoGlobalReps = incrementoGlobal,
+            diasFiltro = diasFiltro,
             ejerciciosPlanificados = items,
             volumenTotalSemana1Lbs = items.sumOf { it.objetivo.volumenSemana1Lbs },
             volumenTotalSemanaActualLbs = items.sumOf { it.objetivo.volumenProyectadoLbs },
             ejerciciosCumplidosCount = items.count { it.objetivo.metaSemanaCumplida }
         )
+    }
+
+    private fun buildCalendarioEnVivo(
+        mapCalendario: Map<String, CalendarioDiaEntity>,
+        sesiones: List<com.example.fittrack.domain.model.SesionEntrenamiento>
+    ): List<DiaCalendarioEnVivo> {
+        val hoyCal = Calendar.getInstance()
+        val hoyDiaOfYear = hoyCal.get(Calendar.DAY_OF_YEAR)
+        val hoyYear = hoyCal.get(Calendar.YEAR)
+
+        val lunesCal = Calendar.getInstance().apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val inicioSemanaMs = lunesCal.timeInMillis
+        val sesionesEstaSemana = sesiones.filter {
+            it.estado == EstadoSesion.FINALIZADA && it.fechaInicioEpochMs >= inicioSemanaMs
+        }
+        val dateFormat = SimpleDateFormat("dd MMM", Locale("es", "ES"))
+
+        return diasSemanaOrden.mapIndexed { index, diaSemana ->
+            val diaCal = (lunesCal.clone() as Calendar).apply {
+                add(Calendar.DAY_OF_YEAR, index)
+            }
+            val inicioDiaMs = diaCal.timeInMillis
+            val finDiaMs = inicioDiaMs + 24L * 60 * 60 * 1000
+            val esHoy = diaCal.get(Calendar.YEAR) == hoyYear &&
+                diaCal.get(Calendar.DAY_OF_YEAR) == hoyDiaOfYear
+            val asignacion = mapCalendario[diaSemana]
+
+            val entrenadoEnFecha = sesionesEstaSemana.any {
+                it.fechaInicioEpochMs in inicioDiaMs until finDiaMs
+            }
+            val entrenadoPorDiaRutina = asignacion?.diaRutinaId != null &&
+                sesionesEstaSemana.any { it.diaRutinaOrigenId == asignacion.diaRutinaId }
+
+            DiaCalendarioEnVivo(
+                diaSemana = diaSemana,
+                fechaTexto = dateFormat.format(Date(inicioDiaMs)),
+                esHoy = esHoy,
+                entrenadoEstaSemana = entrenadoEnFecha || entrenadoPorDiaRutina,
+                asignacion = asignacion
+            )
+        }
+    }
+
+    private fun buildCalendarioMensual(
+        mapCalendario: Map<String, CalendarioDiaEntity>,
+        sesiones: List<com.example.fittrack.domain.model.SesionEntrenamiento>,
+        calendarioEnVivo: List<DiaCalendarioEnVivo>,
+        offsetMes: Int
+    ): CalendarioMensualUiState {
+        val localeEs = Locale.Builder().setLanguage("es").setRegion("ES").build()
+        val hoyCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val hoyInicioMs = hoyCal.timeInMillis
+        val hoyYear = hoyCal.get(Calendar.YEAR)
+        val hoyDayOfYear = hoyCal.get(Calendar.DAY_OF_YEAR)
+
+        val mesCal = (hoyCal.clone() as Calendar).apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            add(Calendar.MONTH, offsetMes)
+        }
+
+        val tituloMes = SimpleDateFormat("MMMM yyyy", localeEs)
+            .format(mesCal.time)
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(localeEs) else it.toString() }
+        val fechaHoyCompleta = SimpleDateFormat("EEEE, d 'de' MMMM", localeEs)
+            .format(hoyCal.time)
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(localeEs) else it.toString() }
+
+        val diasEnMes = mesCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val primerDiaSemana = mesCal.get(Calendar.DAY_OF_WEEK) // Sunday=1, Monday=2...
+        val espaciosIniciales = when (primerDiaSemana) {
+            Calendar.MONDAY -> 0
+            Calendar.TUESDAY -> 1
+            Calendar.WEDNESDAY -> 2
+            Calendar.THURSDAY -> 3
+            Calendar.FRIDAY -> 4
+            Calendar.SATURDAY -> 5
+            else -> 6
+        }
+
+        val diasConSesionFinalizada = sesiones
+            .filter { it.estado == EstadoSesion.FINALIZADA }
+            .map { sesion ->
+                val c = Calendar.getInstance().apply { timeInMillis = sesion.fechaInicioEpochMs }
+                "${c.get(Calendar.YEAR)}-${c.get(Calendar.DAY_OF_YEAR)}"
+            }
+            .toSet()
+
+        val celdas = mutableListOf<DiaMesUi?>()
+        repeat(espaciosIniciales) { celdas.add(null) }
+
+        for (diaNum in 1..diasEnMes) {
+            val diaCal = (mesCal.clone() as Calendar).apply {
+                set(Calendar.DAY_OF_MONTH, diaNum)
+            }
+            val dayOfWeekIndex = when (diaCal.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 0
+                Calendar.TUESDAY -> 1
+                Calendar.WEDNESDAY -> 2
+                Calendar.THURSDAY -> 3
+                Calendar.FRIDAY -> 4
+                Calendar.SATURDAY -> 5
+                else -> 6
+            }
+            val diaSemanaStr = diasSemanaOrden[dayOfWeekIndex]
+            val asignacion = mapCalendario[diaSemanaStr]
+            val tieneRutina = asignacion?.rutinaNombre != null
+            val claveFecha = "${diaCal.get(Calendar.YEAR)}-${diaCal.get(Calendar.DAY_OF_YEAR)}"
+            val seEntreno = claveFecha in diasConSesionFinalizada
+            val esHoy = diaCal.get(Calendar.YEAR) == hoyYear &&
+                diaCal.get(Calendar.DAY_OF_YEAR) == hoyDayOfYear
+            val esFuturo = diaCal.timeInMillis > hoyInicioMs
+
+            val estado = when {
+                !tieneRutina -> EstadoDiaCalendario.DESCANSO
+                seEntreno -> EstadoDiaCalendario.ENTRENADO
+                esFuturo -> EstadoDiaCalendario.FUTURO_PLANIFICADO
+                else -> EstadoDiaCalendario.NO_ENTRENADO
+            }
+
+            celdas.add(
+                DiaMesUi(
+                    numeroDia = diaNum,
+                    diaSemana = diaSemanaStr,
+                    esHoy = esHoy,
+                    estado = estado,
+                    asignacion = asignacion
+                )
+            )
+        }
+
+        return CalendarioMensualUiState(
+            tituloMes = tituloMes,
+            fechaHoyCompleta = fechaHoyCompleta,
+            diaHoy = calendarioEnVivo.firstOrNull { it.esHoy },
+            celdasMes = celdas,
+            offsetMes = offsetMes
+        )
+    }
+
+    fun cambiarMesCalendario(delta: Int) {
+        _offsetMes.value += delta
     }
 
     fun crearOActualizarPlanProgresion(
@@ -345,6 +574,27 @@ class PlanningViewModel @Inject constructor(
         viewModelScope.launch {
             calendarioDao.limpiarDia(diaSemana)
         }
+    }
+
+    fun rotarIntercambiarDias(diaOrigen: String, diaDestino: String) {
+        if (diaOrigen == diaDestino) return
+        viewModelScope.launch {
+            calendarioDao.intercambiarDias(diaOrigen, diaDestino)
+        }
+    }
+
+    fun rotarDiaAFecha(diaOrigen: String, diaDestino: String) {
+        rotarIntercambiarDias(diaOrigen, diaDestino)
+    }
+
+    fun cambiarDiaPorOtroDeRutina(
+        diaSemana: String,
+        rutinaId: String,
+        nuevoDiaRutinaId: String,
+        rutinaNombre: String,
+        nuevoDiaNombre: String
+    ) {
+        asignarRutinaADia(diaSemana, rutinaId, nuevoDiaRutinaId, rutinaNombre, nuevoDiaNombre)
     }
 
     fun iniciarEntrenamiento(

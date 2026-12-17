@@ -55,6 +55,8 @@ interface RutinaDao {
         dias: List<DiaRutinaEntity>,
         crossRefs: List<EjercicioRutinaCrossRef>
     ) {
+        deleteEjerciciosForRutina(rutina.id)
+        deleteDiasForRutina(rutina.id)
         insertRutina(rutina)
         insertDias(dias)
         insertEjerciciosRutina(crossRefs)

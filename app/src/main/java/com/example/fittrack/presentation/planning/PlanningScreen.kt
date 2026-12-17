@@ -1,12 +1,15 @@
 package com.example.fittrack.presentation.planning
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,25 +19,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -57,8 +66,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.fittrack.domain.model.Rutina
 import com.example.fittrack.domain.usecase.plan.EvaluacionFinCiclo
@@ -79,10 +91,15 @@ fun PlanningScreen(
     onActualizarConfigEjercicio: (String, Double?, Int?, Int?, Int?) -> Unit,
     onEvaluarFinDeCiclo: (Boolean, Boolean, Boolean) -> EvaluacionFinCiclo,
     onCompletarCicloEjercicio: (EjercicioProgresionItem, Boolean, Int, Int) -> Unit,
+    onCambiarMesCalendario: (Int) -> Unit,
+    onRotarIntercambiarDias: (String, String) -> Unit,
     onAbrirCoachIA: () -> Unit
 ) {
     var tabSeleccionada by remember { mutableIntStateOf(0) }
+    var diaFiltroProgresion by remember { mutableStateOf<String?>(null) }
+    var verSiguienteSemanaEstimada by remember { mutableStateOf(false) }
     var diaSeleccionadoParaAsignar by remember { mutableStateOf<String?>(null) }
+    var diaParaRotar by remember { mutableStateOf<String?>(null) }
     var mostrarDialogoConfigPlan by remember { mutableStateOf(false) }
     var ejercicioParaEditar by remember { mutableStateOf<EjercicioProgresionItem?>(null) }
     var ejercicioParaEvaluar by remember { mutableStateOf<EjercicioProgresionItem?>(null) }
@@ -126,21 +143,46 @@ fun PlanningScreen(
                 )
             }
 
-            if (tabSeleccionada == 0) {
+            if (state.isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Cargando planificación e información...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else if (tabSeleccionada == 0) {
                 CalendarioSemanalContent(
                     state = state,
                     diasSemanaOrden = diasSemanaOrden,
                     onAsignarClick = { diaSeleccionadoParaAsignar = it },
+                    onRotarClick = { diaParaRotar = it },
                     onLimpiarDia = onLimpiarDia,
+                    onCambiarMes = onCambiarMesCalendario,
                     onIniciarEntrenamiento = { rutinaId, diaId ->
                         onIniciarEntrenamiento(rutinaId, diaId)
                         onNavegarAEntrenamiento()
+                    },
+                    onVerProgresionDia = { diaNombre ->
+                        diaFiltroProgresion = diaNombre
+                        tabSeleccionada = 1
                     }
                 )
             } else {
                 ProgresionDashboardContent(
                     dashboard = state.progresionDashboard,
                     rutinasDisponibles = rutinasDisponibles,
+                    diaFiltroSeleccionado = diaFiltroProgresion,
+                    verSiguienteSemanaEstimada = verSiguienteSemanaEstimada,
+                    onSeleccionarDiaFiltro = { diaFiltroProgresion = it },
+                    onToggleSiguienteSemana = { verSiguienteSemanaEstimada = !verSiguienteSemanaEstimada },
                     onConfigurarPlanClick = { mostrarDialogoConfigPlan = true },
                     onSeleccionarSemana = onSeleccionarSemanaProgresion,
                     onEditarEjercicioClick = { ejercicioParaEditar = it },
@@ -158,6 +200,24 @@ fun PlanningScreen(
                 onRutinaSeleccionada = { rutinaId, diaRutinaId, rutinaNombre, diaNombre ->
                     onAsignarRutina(dia, rutinaId, diaRutinaId, rutinaNombre, diaNombre)
                     diaSeleccionadoParaAsignar = null
+                }
+            )
+        }
+
+        diaParaRotar?.let { diaOrigen ->
+            RotarDiaDialog(
+                diaOrigen = diaOrigen,
+                diasSemanaOrden = diasSemanaOrden,
+                diasCalendario = state.diasCalendario,
+                rutinas = rutinasDisponibles,
+                onDismiss = { diaParaRotar = null },
+                onIntercambiarConDia = { diaDestino ->
+                    onRotarIntercambiarDias(diaOrigen, diaDestino)
+                    diaParaRotar = null
+                },
+                onCambiarPorRutina = { rutinaId, diaRutinaId, rutinaNombre, diaNombre ->
+                    onAsignarRutina(diaOrigen, rutinaId, diaRutinaId, rutinaNombre, diaNombre)
+                    diaParaRotar = null
                 }
             )
         }
@@ -216,33 +276,269 @@ private fun CalendarioSemanalContent(
     state: PlanningUiState,
     diasSemanaOrden: List<String>,
     onAsignarClick: (String) -> Unit,
+    onRotarClick: (String) -> Unit,
     onLimpiarDia: (String) -> Unit,
-    onIniciarEntrenamiento: (String, String) -> Unit
+    onCambiarMes: (Int) -> Unit,
+    onIniciarEntrenamiento: (String, String) -> Unit,
+    onVerProgresionDia: (String) -> Unit
 ) {
+    val mensual = state.calendarioMensual
+    var diaMesSeleccionado by remember(mensual.tituloMes) { mutableStateOf<DiaMesUi?>(null) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(
-                text = "Organiza tu semana de entrenamiento asignando rutinas a cada día.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            CalendarioMensualCard(
+                mensual = mensual,
+                diaSeleccionado = diaMesSeleccionado,
+                onCambiarMes = onCambiarMes,
+                onSelectDia = { diaMesSeleccionado = it }
             )
-            Spacer(modifier = Modifier.height(4.dp))
         }
 
-        items(diasSemanaOrden) { diaSemana ->
-            val asignacion = state.diasCalendario[diaSemana]
-            DiaCalendarioCard(
-                diaSemana = diaSemana,
-                asignacion = asignacion,
-                onAsignarClick = { onAsignarClick(diaSemana) },
-                onLimpiarClick = { onLimpiarDia(diaSemana) },
-                onIniciarClick = onIniciarEntrenamiento
+        diaMesSeleccionado?.let { sel ->
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Día ${sel.numeroDia} (${sel.diaSemana})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val textoEstado = when (sel.estado) {
+                            EstadoDiaCalendario.ENTRENADO -> "Entrenado ✅ • ${sel.asignacion?.rutinaNombre} (${sel.asignacion?.diaNombre})"
+                            EstadoDiaCalendario.NO_ENTRENADO -> "No entrenado 🔴 • ${sel.asignacion?.rutinaNombre} (${sel.asignacion?.diaNombre})"
+                            EstadoDiaCalendario.FUTURO_PLANIFICADO -> "Programado • ${sel.asignacion?.rutinaNombre} (${sel.asignacion?.diaNombre})"
+                            EstadoDiaCalendario.DESCANSO -> "Día de descanso (sin rutina asignada)"
+                        }
+                        Text(text = textoEstado, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Asignación semanal (${state.entrenadosEstaSemanaCount}/${state.diasAsignadosCount} completados esta semana)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
+
+        if (state.calendarioEnVivo.isNotEmpty()) {
+            items(state.calendarioEnVivo, key = { it.diaSemana }) { diaVivo ->
+                DiaCalendarioCard(
+                    diaSemana = "${diaVivo.diaSemana} • ${diaVivo.fechaTexto}",
+                    esHoy = diaVivo.esHoy,
+                    entrenadoEstaSemana = diaVivo.entrenadoEstaSemana,
+                    asignacion = diaVivo.asignacion,
+                    onAsignarClick = { onAsignarClick(diaVivo.diaSemana) },
+                    onRotarClick = { onRotarClick(diaVivo.diaSemana) },
+                    onLimpiarClick = { onLimpiarDia(diaVivo.diaSemana) },
+                    onIniciarClick = onIniciarEntrenamiento,
+                    onVerProgresionClick = {
+                        diaVivo.asignacion?.diaNombre?.let(onVerProgresionDia)
+                    }
+                )
+            }
+        } else {
+            items(diasSemanaOrden) { diaSemana ->
+                val asignacion = state.diasCalendario[diaSemana]
+                DiaCalendarioCard(
+                    diaSemana = diaSemana,
+                    esHoy = false,
+                    entrenadoEstaSemana = false,
+                    asignacion = asignacion,
+                    onAsignarClick = { onAsignarClick(diaSemana) },
+                    onRotarClick = { onRotarClick(diaSemana) },
+                    onLimpiarClick = { onLimpiarDia(diaSemana) },
+                    onIniciarClick = onIniciarEntrenamiento,
+                    onVerProgresionClick = {
+                        asignacion?.diaNombre?.let(onVerProgresionDia)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarioMensualCard(
+    mensual: CalendarioMensualUiState,
+    diaSeleccionado: DiaMesUi?,
+    onCambiarMes: (Int) -> Unit,
+    onSelectDia: (DiaMesUi) -> Unit
+) {
+    val verdeEntrenado = Color(0xFF2E7D32)
+    val rojoSuave = Color(0xFFE57373)
+    val rojoDegradado = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFFE57373).copy(alpha = 0.45f),
+            Color(0xFFB71C1C).copy(alpha = 0.25f)
+        )
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { onCambiarMes(-1) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Mes anterior")
+                }
+                Text(
+                    text = mensual.tituloMes,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = { onCambiarMes(1) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Mes siguiente")
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                listOf("L", "M", "X", "J", "V", "S", "D").forEach { letra ->
+                    Text(
+                        text = letra,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            val filas = remember(mensual.celdasMes) { mensual.celdasMes.chunked(7) }
+            filas.forEach { fila ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (col in 0 until 7) {
+                        val celda = fila.getOrNull(col)
+                        if (celda == null) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        } else {
+                            val seleccionado = diaSeleccionado?.numeroDia == celda.numeroDia &&
+                                diaSeleccionado.diaSemana == celda.diaSemana
+                            val bgModifier = when (celda.estado) {
+                                EstadoDiaCalendario.ENTRENADO -> Modifier.background(verdeEntrenado)
+                                EstadoDiaCalendario.NO_ENTRENADO -> Modifier.background(rojoDegradado)
+                                EstadoDiaCalendario.FUTURO_PLANIFICADO -> Modifier.background(MaterialTheme.colorScheme.surface)
+                                EstadoDiaCalendario.DESCANSO -> Modifier
+                            }
+                            val borderColor = when {
+                                celda.esHoy -> MaterialTheme.colorScheme.primary
+                                seleccionado -> MaterialTheme.colorScheme.onSurface
+                                celda.estado == EstadoDiaCalendario.NO_ENTRENADO -> rojoSuave.copy(alpha = 0.45f)
+                                celda.estado == EstadoDiaCalendario.FUTURO_PLANIFICADO -> rojoSuave.copy(alpha = 0.3f)
+                                else -> Color.Transparent
+                            }
+                            val textColor = when (celda.estado) {
+                                EstadoDiaCalendario.ENTRENADO -> Color.White
+                                EstadoDiaCalendario.NO_ENTRENADO -> Color(0xFFFFCDD2)
+                                EstadoDiaCalendario.FUTURO_PLANIFICADO -> MaterialTheme.colorScheme.onSurface
+                                EstadoDiaCalendario.DESCANSO -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(CircleShape)
+                                    .then(bgModifier)
+                                    .then(
+                                        if (borderColor != Color.Transparent) {
+                                            Modifier.border(1.5.dp, borderColor, CircleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable { onSelectDia(celda) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "${celda.numeroDia}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (celda.esHoy) FontWeight.Bold else FontWeight.Medium,
+                                        color = textColor
+                                    )
+                                    if (celda.estado == EstadoDiaCalendario.ENTRENADO) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Entrenado",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LeyendaItem(color = verdeEntrenado, texto = "Entrenado", conCheck = true)
+                LeyendaItem(color = rojoSuave.copy(alpha = 0.55f), texto = "No entrenado", conCheck = false)
+                LeyendaItem(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), texto = "Descanso", conCheck = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeyendaItem(color: Color, texto: String, conCheck: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(color),
+            contentAlignment = Alignment.Center
+        ) {
+            if (conCheck) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(9.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -250,12 +546,27 @@ private fun CalendarioSemanalContent(
 private fun ProgresionDashboardContent(
     dashboard: ProgresionDashboardUiState,
     rutinasDisponibles: List<Rutina>,
+    diaFiltroSeleccionado: String?,
+    verSiguienteSemanaEstimada: Boolean,
+    onSeleccionarDiaFiltro: (String?) -> Unit,
+    onToggleSiguienteSemana: () -> Unit,
     onConfigurarPlanClick: () -> Unit,
     onSeleccionarSemana: (Int) -> Unit,
     onEditarEjercicioClick: (EjercicioProgresionItem) -> Unit,
     onEvaluarCicloClick: (EjercicioProgresionItem) -> Unit,
     onVerHistorialClick: (EjercicioProgresionItem) -> Unit
 ) {
+    val ejerciciosFiltrados = remember(dashboard.ejerciciosPlanificados, diaFiltroSeleccionado) {
+        if (diaFiltroSeleccionado == null) {
+            dashboard.ejerciciosPlanificados
+        } else {
+            dashboard.ejerciciosPlanificados.filter { it.diaNombre == diaFiltroSeleccionado }
+        }
+    }
+    val ejerciciosAgrupados = remember(ejerciciosFiltrados) {
+        ejerciciosFiltrados.groupBy { it.diaNombre }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -330,32 +641,16 @@ private fun ProgresionDashboardContent(
         }
 
         item {
-            Row(
+            DashboardKpiCard(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                DashboardKpiCard(
-                    modifier = Modifier.weight(1f),
-                    titulo = "Semana del Ciclo",
-                    valor = "Semana ${dashboard.semanaSeleccionada} / 5",
-                    subtitulo = if (dashboard.semanaSeleccionada == 5) {
-                        "Evaluación de fin de ciclo"
-                    } else {
-                        "${dashboard.ejerciciosCumplidosCount}/${dashboard.ejerciciosPlanificados.size} metas cumplidas"
-                    }
-                )
-                val deltaVol = if (dashboard.volumenTotalSemana1Lbs > 0.0) {
-                    ((dashboard.volumenTotalSemanaActualLbs - dashboard.volumenTotalSemana1Lbs) / dashboard.volumenTotalSemana1Lbs) * 100.0
+                titulo = "Semana del Ciclo",
+                valor = "Semana ${dashboard.semanaSeleccionada} / 5",
+                subtitulo = if (dashboard.semanaSeleccionada == 5) {
+                    "Evaluación de fin de ciclo • ${dashboard.ejerciciosCumplidosCount}/${dashboard.ejerciciosPlanificados.size} metas cumplidas"
                 } else {
-                    0.0
+                    "${dashboard.ejerciciosCumplidosCount}/${dashboard.ejerciciosPlanificados.size} metas cumplidas esta semana"
                 }
-                DashboardKpiCard(
-                    modifier = Modifier.weight(1f),
-                    titulo = "Volumen Meta",
-                    valor = "${formatearPeso(dashboard.volumenTotalSemanaActualLbs)} lb",
-                    subtitulo = if (deltaVol > 0.0) "+${String.format(Locale.US, "%.0f", deltaVol)}% vs Semana 1" else "Base Semana 1"
-                )
-            }
+            )
         }
 
         item {
@@ -380,7 +675,57 @@ private fun ProgresionDashboardContent(
             }
         }
 
-        if (dashboard.ejerciciosPlanificados.isEmpty()) {
+        item {
+            OutlinedButton(
+                onClick = onToggleSiguienteSemana,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (verSiguienteSemanaEstimada) {
+                        "Ocultar proyección de siguiente semana"
+                    } else if (dashboard.semanaSeleccionada < 5) {
+                        "Ver progresión estimada Semana ${dashboard.semanaSeleccionada + 1}"
+                    } else {
+                        "Ver evaluación estimada siguiente ciclo"
+                    }
+                )
+            }
+        }
+
+        if (dashboard.diasFiltro.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Filtrar por día / entrenamiento",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = diaFiltroSeleccionado == null,
+                            onClick = { onSeleccionarDiaFiltro(null) },
+                            label = { Text("Todos (${dashboard.diasFiltro.size} días)") }
+                        )
+                    }
+                    items(dashboard.diasFiltro) { dia ->
+                        FilterChip(
+                            selected = diaFiltroSeleccionado == dia,
+                            onClick = { onSeleccionarDiaFiltro(dia) },
+                            label = { Text(dia) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (ejerciciosAgrupados.isEmpty()) {
             item {
                 Text(
                     text = "La rutina seleccionada no tiene ejercicios asignados.",
@@ -389,17 +734,29 @@ private fun ProgresionDashboardContent(
                 )
             }
         } else {
-            items(
-                items = dashboard.ejerciciosPlanificados,
-                key = { "${it.diaNombre}_${it.ejercicioId}" }
-            ) { item ->
-                EjercicioProgresionCard(
-                    item = item,
-                    semanaSeleccionada = dashboard.semanaSeleccionada,
-                    onEditarClick = { onEditarEjercicioClick(item) },
-                    onEvaluarCicloClick = { onEvaluarCicloClick(item) },
-                    onVerHistorialClick = { onVerHistorialClick(item) }
-                )
+            ejerciciosAgrupados.forEach { (diaNombre, listaDia) ->
+                item(key = "header_$diaNombre") {
+                    Text(
+                        text = diaNombre,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(
+                    items = listaDia,
+                    key = { "${it.diaNombre}_${it.ejercicioId}" }
+                ) { item ->
+                    EjercicioProgresionCard(
+                        item = item,
+                        semanaSeleccionada = dashboard.semanaSeleccionada,
+                        verSiguienteSemanaEstimada = verSiguienteSemanaEstimada,
+                        onEditarClick = { onEditarEjercicioClick(item) },
+                        onEvaluarCicloClick = { onEvaluarCicloClick(item) },
+                        onVerHistorialClick = { onVerHistorialClick(item) }
+                    )
+                }
             }
         }
     }
@@ -442,6 +799,7 @@ private fun DashboardKpiCard(
 private fun EjercicioProgresionCard(
     item: EjercicioProgresionItem,
     semanaSeleccionada: Int,
+    verSiguienteSemanaEstimada: Boolean,
     onEditarClick: () -> Unit,
     onEvaluarCicloClick: () -> Unit,
     onVerHistorialClick: () -> Unit
@@ -451,7 +809,7 @@ private fun EjercicioProgresionCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -464,9 +822,9 @@ private fun EjercicioProgresionCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Ciclo ${item.numeroCiclo} • ${item.diaNombre} • +${item.incrementoReps} reps/sem",
+                        text = "Ciclo ${item.numeroCiclo} • +${item.incrementoReps} reps/sem • Meta: ${item.repsMetaCiclo} reps",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onEditarClick) {
@@ -474,41 +832,30 @@ private fun EjercicioProgresionCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            val pesoTexto = if (item.pesoBaseLbs > 0.0) {
-                val origen = if (item.pesoEsAutomatico) "último entreno" else "fijado"
-                "${formatearPeso(item.pesoBaseLbs)} lb ($origen)"
-            } else {
-                "Sin peso base (toca el lápiz para definir)"
-            }
-
-            Text(
-                text = "Peso del ciclo: $pesoTexto • Meta final: ${item.repsMetaCiclo} reps",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Objetivo Semana $semanaSeleccionada",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val pesoMeta = if (item.pesoBaseLbs > 0.0) " @ ${formatearPeso(item.pesoBaseLbs)} lb" else ""
+                    val pesoTexto = if (item.pesoBaseLbs > 0.0) {
+                        " con ${formatearPeso(item.pesoBaseLbs)} lb"
+                    } else {
+                        " (sin peso)"
+                    }
                     Text(
-                        text = "${item.seriesObjetivo} series × ${obj.repsObjetivo} reps$pesoMeta",
+                        text = "${item.seriesObjetivo} series × ${obj.repsObjetivo} reps$pesoTexto",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -520,7 +867,7 @@ private fun EjercicioProgresionCard(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Meta cumplida",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -532,25 +879,60 @@ private fun EjercicioProgresionCard(
                 } else if (obj.ultimasRepsRegistradas != null) {
                     Text(
                         text = "Último: ${obj.ultimasRepsRegistradas} reps",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            if (verSiguienteSemanaEstimada) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val sig = item.objetivoSiguienteSemana
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (sig != null) {
+                        val deltaReps = sig.repsObjetivo - obj.repsObjetivo
+                        val textoDelta = if (deltaReps > 0) " (+$deltaReps reps)" else " (Meta alcanzada)"
+                        val pesoSig = if (item.pesoBaseLbs > 0.0) " con ${formatearPeso(item.pesoBaseLbs)} lb" else ""
+                        Text(
+                            text = "Estimado S${sig.numeroSemana}: ${item.seriesObjetivo} series × ${sig.repsObjetivo} reps$pesoSig$textoDelta",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        Text(
+                            text = "Fin de ciclo S5: si cumples meta, técnica y sesiones, se evalúa subir +5 lb (${formatearPeso(item.pesoBaseLbs + 5.0)} lb).",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(obj.proyeccionPorSemana) { (semana, reps) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                obj.proyeccionPorSemana.forEach { (semana, reps) ->
                     val esActual = semana == semanaSeleccionada
                     Box(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(6.dp))
                             .background(
                                 if (esActual) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surface
                             )
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "S$semana: $reps",
@@ -925,15 +1307,23 @@ private fun formatearPeso(peso: Double): String {
 @Composable
 fun DiaCalendarioCard(
     diaSemana: String,
+    esHoy: Boolean,
+    entrenadoEstaSemana: Boolean,
     asignacion: com.example.fittrack.data.local.database.entity.CalendarioDiaEntity?,
     onAsignarClick: () -> Unit,
+    onRotarClick: () -> Unit,
     onLimpiarClick: () -> Unit,
-    onIniciarClick: (String, String) -> Unit
+    onIniciarClick: (String, String) -> Unit,
+    onVerProgresionClick: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = if (esHoy) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -942,13 +1332,51 @@ fun DiaCalendarioCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = diaSemana,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = diaSemana,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (esHoy) FontWeight.Bold else FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (esHoy) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "HOY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (entrenadoEstaSemana) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Entrenado",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
                 if (asignacion?.rutinaNombre != null) {
+                    IconButton(onClick = onRotarClick) {
+                        Icon(
+                            Icons.Default.SwapHoriz,
+                            contentDescription = "Rotar rutina",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onLimpiarClick) {
                         Icon(Icons.Default.Delete, contentDescription = "Quitar rutina", tint = MaterialTheme.colorScheme.error)
                     }
@@ -963,7 +1391,8 @@ fun DiaCalendarioCard(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = "Día: ${asignacion.diaNombre}",
+                    text = "Día: ${asignacion.diaNombre} • " +
+                        if (entrenadoEstaSemana) "Entrenado esta semana" else "Pendiente",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary
                 )
@@ -979,8 +1408,8 @@ fun DiaCalendarioCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Entrenar este día")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Entrenar")
                 }
             } else {
                 Text(
@@ -1042,6 +1471,87 @@ fun SeleccionarRutinaDialog(
                                         .padding(start = 8.dp)
                                 ) {
                                     Text(dia.nombre)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun RotarDiaDialog(
+    diaOrigen: String,
+    diasSemanaOrden: List<String>,
+    diasCalendario: Map<String, com.example.fittrack.data.local.database.entity.CalendarioDiaEntity>,
+    rutinas: List<Rutina>,
+    onDismiss: () -> Unit,
+    onIntercambiarConDia: (String) -> Unit,
+    onCambiarPorRutina: (String, String, String, String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rotar rutina del $diaOrigen") },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    Text(
+                        text = "Intercambiar con otro día de la semana (ej. por molestia muscular):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                items(diasSemanaOrden.filter { it != diaOrigen }) { diaDestino ->
+                    val asig = diasCalendario[diaDestino]
+                    val detalle = if (asig?.rutinaNombre != null) {
+                        "${asig.rutinaNombre} (${asig.diaNombre})"
+                    } else {
+                        "Descanso"
+                    }
+                    OutlinedButton(
+                        onClick = { onIntercambiarConDia(diaDestino) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("$diaDestino: $detalle")
+                    }
+                }
+
+                if (rutinas.isNotEmpty()) {
+                    item {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "O cambiar por otro bloque/rutina:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    items(rutinas) { rutina ->
+                        Column {
+                            Text(
+                                text = rutina.nombre,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            rutina.dias.forEach { dia ->
+                                TextButton(
+                                    onClick = {
+                                        onCambiarPorRutina(rutina.id, dia.id, rutina.nombre, dia.nombre)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Cambiar a: ${dia.nombre}")
                                 }
                             }
                         }
